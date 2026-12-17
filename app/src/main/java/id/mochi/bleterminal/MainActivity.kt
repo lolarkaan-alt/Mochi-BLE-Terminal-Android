@@ -12,7 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.ViewGroup
+import android.view.View
 import android.widget.*
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -20,7 +20,7 @@ import java.util.UUID
 class MainActivity : Activity() {
 
     companion object {
-        private const val DEVICE_NAME = "MOCHI_ROBOT"
+        private const val REQUEST_PERMISSIONS = 100
 
         private val SERVICE_UUID = UUID.fromString(
             "12345678-1234-1234-1234-1234567890ab"
@@ -29,8 +29,6 @@ class MainActivity : Activity() {
         private val CHARACTERISTIC_UUID = UUID.fromString(
             "12345678-1234-1234-1234-1234567890ac"
         )
-
-        private const val REQUEST_PERMISSIONS = 100
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -40,18 +38,21 @@ class MainActivity : Activity() {
     private var txCharacteristic: BluetoothGattCharacteristic? = null
     private var scanning = false
 
+    private val discoveredDevices =
+        linkedMapOf<String, BluetoothDevice>()
+
     private lateinit var status: TextView
     private lateinit var logView: TextView
     private lateinit var input: EditText
+    private lateinit var deviceList: LinearLayout
     private lateinit var scanButton: Button
     private lateinit var disconnectButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         buildUi()
-        log("Mochi BLE Terminal siap.")
-        log("Tekan SCAN BLE untuk mencari Mochi.")
+        log("Mochi BLE Terminal V2 siap.")
+        log("Tekan SCAN BLE untuk mencari perangkat.")
     }
 
     // =========================
@@ -59,10 +60,9 @@ class MainActivity : Activity() {
     // =========================
 
     private fun buildUi() {
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             setBackgroundColor(0xFFF5F6FA.toInt())
         }
 
@@ -84,9 +84,8 @@ class MainActivity : Activity() {
             text = "Status: Belum terhubung"
             textSize = 16f
             setTextColor(0xFF9A5700.toInt())
-            setPadding(0, dp(18), 0, dp(10))
+            setPadding(0, dp(14), 0, dp(8))
         }
-
         root.addView(status, matchWrap())
 
         scanButton = Button(this).apply {
@@ -95,24 +94,38 @@ class MainActivity : Activity() {
                 requestBlePermissions()
             }
         }
-
         root.addView(scanButton, matchWrap())
 
         disconnectButton = Button(this).apply {
             text = "DISCONNECT"
             isEnabled = false
-            setOnClickListener {
-                disconnect()
-            }
+            setOnClickListener { disconnect() }
+        }
+        root.addView(disconnectButton, matchWrap())
+
+        root.addView(TextView(this).apply {
+            text = "PERANGKAT DITEMUKAN"
+            textSize = 16f
+            setTextColor(0xFF172033.toInt())
+            setPadding(0, dp(12), 0, dp(5))
+        }, matchWrap())
+
+        deviceList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
-        root.addView(disconnectButton, matchWrap())
+        root.addView(
+            ScrollView(this).apply {
+                addView(deviceList)
+            },
+            LinearLayout.LayoutParams(-1, dp(150))
+        )
 
         root.addView(TextView(this).apply {
             text = "Kirim perintah teks"
             textSize = 17f
             setTextColor(0xFF172033.toInt())
-            setPadding(0, dp(16), 0, dp(6))
+            setPadding(0, dp(12), 0, dp(5))
         }, matchWrap())
 
         input = EditText(this).apply {
@@ -120,21 +133,18 @@ class MainActivity : Activity() {
             setSingleLine(true)
             textSize = 16f
         }
-
         root.addView(input, matchWrap())
 
         root.addView(Button(this).apply {
             text = "KIRIM TEKS"
-            setOnClickListener {
-                sendText()
-            }
+            setOnClickListener { sendText() }
         }, matchWrap())
 
         root.addView(TextView(this).apply {
             text = "normal • happy • sad • angry • love • clock"
             textSize = 12f
             setTextColor(0xFF657085.toInt())
-            setPadding(0, dp(4), 0, dp(12))
+            setPadding(0, dp(4), 0, dp(10))
         }, matchWrap())
 
         root.addView(TextView(this).apply {
@@ -161,20 +171,17 @@ class MainActivity : Activity() {
     }
 
     // =========================
-    // BLUETOOTH PERMISSIONS
+    // PERMISSIONS
     // =========================
 
     private fun requestBlePermissions() {
-
         val permissions = if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_CONNECT
             )
         } else {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION
-            )
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
         val missing = permissions.filter {
@@ -192,16 +199,20 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(
-        code: Int,
+        requestCode: Int,
         permissions: Array<out String>,
-        results: IntArray
+        grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(code, permissions, results)
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        )
 
-        if (code == REQUEST_PERMISSIONS) {
+        if (requestCode == REQUEST_PERMISSIONS) {
             if (
-                results.isNotEmpty() &&
-                results.all { it == PackageManager.PERMISSION_GRANTED }
+                grantResults.isNotEmpty() &&
+                grantResults.all {
+                    it == PackageManager.PERMISSION_GRANTED
+                }
             ) {
                 startScan()
             } else {
@@ -211,49 +222,62 @@ class MainActivity : Activity() {
     }
 
     // =========================
-    // BLE SCANNING
+    // BLE SCANNER V2
     // =========================
 
     private fun startScan() {
-
         try {
             val manager =
-                getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+                getSystemService(Context.BLUETOOTH_SERVICE)
+                    as BluetoothManager
 
             val adapter = manager.adapter
 
             if (adapter == null || !adapter.isEnabled) {
-                log("Bluetooth HP belum aktif atau tidak tersedia.")
+                log("Bluetooth HP belum aktif.")
                 return
             }
 
             scanner = adapter.bluetoothLeScanner
 
-            if (scanner == null || scanning) return
+            if (scanner == null) {
+                log("BLE scanner tidak tersedia.")
+                return
+            }
+
+            if (scanning) {
+                stopScan()
+            }
+
+            discoveredDevices.clear()
+            deviceList.removeAllViews()
 
             scanning = true
             scanButton.isEnabled = false
 
-            status.text = "Status: Mencari $DEVICE_NAME..."
+            status.text = "Status: Memindai semua perangkat BLE..."
+            log("Memulai scan tanpa filter nama.")
 
-            log("Memulai BLE scan...")
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
 
-            scanner?.startScan(scanCallback)
+            scanner?.startScan(null, settings, scanCallback)
 
             handler.postDelayed({
                 if (scanning) {
                     stopScan()
-                    status.text = "Status: Perangkat tidak ditemukan"
-                    log("Scan selesai. Pastikan Mochi menyala.")
+                    status.text =
+                        "Status: Scan selesai (${discoveredDevices.size} perangkat)"
+                    log("Scan selesai.")
                 }
-            }, 12000)
+            }, 15000)
 
         } catch (e: SecurityException) {
             log("Izin scan ditolak: ${e.message}")
             stopScan()
-
         } catch (e: Exception) {
-            log("Gagal scan: ${e.message}")
+            log("Gagal memulai scan: ${e.message}")
             stopScan()
         }
     }
@@ -264,23 +288,44 @@ class MainActivity : Activity() {
             callbackType: Int,
             result: ScanResult
         ) {
+            runOnUiThread {
+                try {
+                    val device = result.device
+                    val address = device.address ?: return@runOnUiThread
 
-            val name = try {
-                result.device.name ?: result.scanRecord?.deviceName
-            } catch (_: SecurityException) {
-                null
-            }
+                    val advertisedName =
+                        result.scanRecord?.deviceName
 
-            if (name == DEVICE_NAME) {
-                runOnUiThread {
-                    stopScan()
+                    val deviceName = advertisedName
+                        ?: try {
+                            device.name
+                        } catch (_: SecurityException) {
+                            null
+                        }
+                        ?: "N/A"
 
-                    status.text = "Status: Menghubungkan..."
+                    if (!discoveredDevices.containsKey(address)) {
+                        discoveredDevices[address] = device
 
-                    log("Ditemukan $DEVICE_NAME.")
-                    log("Menghubungkan ke Mochi...")
+                        addDeviceToList(
+                            deviceName,
+                            address,
+                            device
+                        )
 
-                    connect(result.device)
+                        log("Ditemukan: $deviceName [$address]")
+                    }
+
+                    val advertisedServices =
+                        result.scanRecord?.serviceUuids
+                            ?.map { it.uuid }
+
+                    if (advertisedServices?.contains(SERVICE_UUID) == true) {
+                        log("Service UUID Mochi terdeteksi!")
+                    }
+
+                } catch (e: Exception) {
+                    log("Kesalahan membaca scan: ${e.message}")
                 }
             }
         }
@@ -288,13 +333,52 @@ class MainActivity : Activity() {
         override fun onScanFailed(errorCode: Int) {
             runOnUiThread {
                 stopScan()
+                status.text = "Status: Scan gagal"
                 log("Scan gagal. Kode: $errorCode")
             }
         }
     }
 
-    private fun stopScan() {
+    private fun addDeviceToList(
+        name: String,
+        address: String,
+        device: BluetoothDevice
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setBackgroundColor(0xFFE7EAF0.toInt())
+        }
 
+        row.addView(TextView(this).apply {
+            text = name
+            textSize = 15f
+            setTextColor(0xFF172033.toInt())
+        })
+
+        row.addView(TextView(this).apply {
+            text = address
+            textSize = 11f
+            setTextColor(0xFF657085.toInt())
+        })
+
+        row.addView(Button(this).apply {
+            text = "CONNECT"
+            setOnClickListener {
+                stopScan()
+                connect(device, name, address)
+            }
+        })
+
+        deviceList.addView(
+            row,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(5)
+            }
+        )
+    }
+
+    private fun stopScan() {
         try {
             scanner?.stopScan(scanCallback)
         } catch (_: Exception) {
@@ -311,10 +395,17 @@ class MainActivity : Activity() {
     // BLE CONNECTION
     // =========================
 
-    private fun connect(device: BluetoothDevice) {
-
+    private fun connect(
+        device: BluetoothDevice,
+        name: String,
+        address: String
+    ) {
         try {
             gatt?.close()
+            txCharacteristic = null
+
+            status.text = "Status: Menghubungkan..."
+            log("Menghubungkan ke $name [$address]")
 
             gatt = device.connectGatt(
                 this,
@@ -330,77 +421,68 @@ class MainActivity : Activity() {
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(
-            g: BluetoothGatt,
+            bluetoothGatt: BluetoothGatt,
             statusCode: Int,
             newState: Int
         ) {
-
-            runOnUiThread {
-
-                if (
-                    statusCode == BluetoothGatt.GATT_SUCCESS &&
-                    newState == BluetoothProfile.STATE_CONNECTED
-                ) {
-
-                    status.text = "Status: Terhubung ke MOCHI_ROBOT"
-
+            if (
+                statusCode == BluetoothGatt.GATT_SUCCESS &&
+                newState == BluetoothProfile.STATE_CONNECTED
+            ) {
+                runOnUiThread {
+                    status.text = "Status: Terhubung, mencari service..."
                     disconnectButton.isEnabled = true
+                    log("BLE terhubung.")
+                    log("Mencari service Mochi...")
+                }
 
-                    log("Terhubung ke Mochi.")
-                    log("Mencari service BLE...")
-
-                    try {
-                        g.discoverServices()
-                    } catch (e: Exception) {
+                try {
+                    bluetoothGatt.discoverServices()
+                } catch (e: Exception) {
+                    runOnUiThread {
                         log("Discover service gagal: ${e.message}")
                     }
+                }
 
-                } else {
+            } else if (
+                newState == BluetoothProfile.STATE_DISCONNECTED
+            ) {
+                txCharacteristic = null
 
-                    txCharacteristic = null
-
+                runOnUiThread {
                     status.text = "Status: Terputus"
                     disconnectButton.isEnabled = false
-
                     log("Koneksi terputus. Status: $statusCode")
+                }
 
-                    g.close()
+                bluetoothGatt.close()
 
-                    if (gatt === g) {
-                        gatt = null
-                    }
+                if (gatt === bluetoothGatt) {
+                    gatt = null
                 }
             }
         }
 
         override fun onServicesDiscovered(
-            g: BluetoothGatt,
+            bluetoothGatt: BluetoothGatt,
             statusCode: Int
         ) {
-
+            val service = bluetoothGatt.getService(SERVICE_UUID)
             val characteristic =
-                g.getService(SERVICE_UUID)
-                    ?.getCharacteristic(CHARACTERISTIC_UUID)
+                service?.getCharacteristic(CHARACTERISTIC_UUID)
 
             runOnUiThread {
-
                 if (
                     statusCode == BluetoothGatt.GATT_SUCCESS &&
                     characteristic != null
                 ) {
-
                     txCharacteristic = characteristic
-
-                    status.text = "Status: Siap mengirim teks"
-
-                    log("Service ditemukan.")
+                    status.text = "Status: Mochi siap menerima teks"
+                    log("Service Mochi ditemukan.")
                     log("Characteristic ditemukan.")
-                    log("Mochi siap menerima perintah.")
-
+                    log("Koneksi siap digunakan.")
                 } else {
-
-                    status.text = "Status: Service tidak ditemukan"
-
+                    status.text = "Status: Service Mochi tidak ditemukan"
                     log("UUID service/characteristic tidak ditemukan.")
                 }
             }
@@ -408,15 +490,14 @@ class MainActivity : Activity() {
 
         @Suppress("DEPRECATION")
         override fun onCharacteristicWrite(
-            g: BluetoothGatt,
-            c: BluetoothGattCharacteristic,
+            bluetoothGatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
             statusCode: Int
         ) {
-
             runOnUiThread {
                 log(
                     if (statusCode == BluetoothGatt.GATT_SUCCESS)
-                        "TX berhasil dikirim."
+                        "TX berhasil."
                     else
                         "TX gagal: $statusCode"
                 )
@@ -430,7 +511,6 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun sendText() {
-
         val command = input.text.toString()
 
         if (command.isBlank()) {
@@ -446,25 +526,33 @@ class MainActivity : Activity() {
             return
         }
 
-        val bytes = command.toByteArray(StandardCharsets.UTF_8)
-
         try {
+            val bytes = command.toByteArray(StandardCharsets.UTF_8)
+
+            val properties = characteristic.properties
+
+            val writeType = when {
+                properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ->
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+
+                properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0 ->
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+
+                else -> {
+                    log("Characteristic tidak mendukung WRITE.")
+                    return
+                }
+            }
 
             val queued = if (Build.VERSION.SDK_INT >= 33) {
-
                 connection.writeCharacteristic(
                     characteristic,
                     bytes,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    writeType
                 ) == BluetoothStatusCodes.SUCCESS
-
             } else {
-
-                characteristic.writeType =
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-
+                characteristic.writeType = writeType
                 characteristic.value = bytes
-
                 connection.writeCharacteristic(characteristic)
             }
 
@@ -472,7 +560,7 @@ class MainActivity : Activity() {
                 if (queued) {
                     "TX: $command (${bytes.size} byte UTF-8)"
                 } else {
-                    "BLE menolak perintah untuk dikirim."
+                    "Perintah gagal masuk antrean BLE."
                 }
             )
 
@@ -486,7 +574,6 @@ class MainActivity : Activity() {
     // =========================
 
     private fun disconnect() {
-
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -498,16 +585,14 @@ class MainActivity : Activity() {
 
         status.text = "Status: Terputus"
         disconnectButton.isEnabled = false
-
         log("Koneksi diputus.")
     }
 
     // =========================
-    // LOG AND HELPERS
+    // HELPERS
     // =========================
 
     private fun log(message: String) {
-
         if (!::logView.isInitialized) return
 
         logView.append(
@@ -520,14 +605,10 @@ class MainActivity : Activity() {
     }
 
     private fun matchWrap(): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
+        return LinearLayout.LayoutParams(-1, -2)
     }
 
     override fun onDestroy() {
-
         stopScan()
 
         try {
@@ -536,7 +617,6 @@ class MainActivity : Activity() {
         }
 
         gatt = null
-
         super.onDestroy()
     }
 }
